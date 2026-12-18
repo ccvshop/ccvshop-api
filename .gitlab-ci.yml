@@ -1,0 +1,90 @@
+stages:
+  - test
+  - verify
+  - build
+  - deploy
+
+include:
+  - '/ci-cd/qa-tooling-ci.yml'
+  - '/ci-cd/deploy-ci.yml'
+
+test:unittest:
+  image:
+    name: gitlab.biedmeer.nl:5555/ccv/middleware/qa-workbench/qa-tooling-7.4:v0.3.5
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: $CI_COMMIT_BRANCH == 'master'
+    - if: $CI_COMMIT_BRANCH == 'main'
+    - if: $CI_COMMIT_BRANCH == 'develop'
+
+  stage: test
+  # Deze suit kan altijd draaien
+  needs: [ ]
+  tags:
+    - kubernetes
+  before_script:
+    - git config --global --add safe.directory $CI_PROJECT_DIR
+    - composer install  --no-interaction --no-scripts --no-progress --prefer-dist --no-ansi
+    - mkdir .phpunit.cache
+  script:
+    - ./vendor/bin/phpunit --stop-on-failure --coverage-clover=.phpunit.cache/coverage.xml
+  # artifacts van andere stages zijn niet belangrijk.
+  dependencies: [ ]
+  artifacts:
+    when: on_success
+    paths:
+      - .phpunit.cache/coverage.xml
+    expire_in: 1 days
+
+# The SDK supports Guzzle 7 and 8 and PHP 7.4 up to the newest PHP 8, but composer.lock pins one Guzzle version
+# and test:unittest only runs on PHP 7.4. These jobs cover the other combinations.
+# They run only the offline tests (@group offline), which use a mocked HTTP client, so they make no API calls.
+.offline-tests: &offline-tests
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: $CI_COMMIT_BRANCH == 'master'
+    - if: $CI_COMMIT_BRANCH == 'main'
+    - if: $CI_COMMIT_BRANCH == 'develop'
+  stage: test
+  # Deze suite kan altijd draaien
+  needs: [ ]
+  dependencies: [ ]
+  tags:
+    - kubernetes
+  variables:
+    GUZZLE_CONSTRAINT: ""
+  before_script:
+    - git config --global --add safe.directory $CI_PROJECT_DIR
+    - composer install --no-interaction --no-scripts --no-progress --prefer-dist --no-ansi
+    - |
+      if [ -n "${GUZZLE_CONSTRAINT}" ]; then
+        composer require --no-interaction --no-scripts --no-progress --no-ansi --update-with-all-dependencies "guzzlehttp/guzzle:${GUZZLE_CONSTRAINT}"
+      fi
+    - composer show guzzlehttp/guzzle | grep versions
+  script:
+    - php -v
+    - ./vendor/bin/phpunit --group offline --no-coverage
+
+# Guzzle 8 on the lowest supported PHP version.
+test:offline:guzzle-8:php-7.4:
+  <<: *offline-tests
+  image:
+    name: gitlab.biedmeer.nl:5555/ccv/middleware/qa-workbench/qa-tooling-7.4:v0.3.5
+  variables:
+    GUZZLE_CONSTRAINT: "^8.0"
+
+# Guzzle 7 (the locked version) on the newest PHP version, from the composer image.
+test:offline:guzzle-7:php-latest:
+  <<: *offline-tests
+  image:
+    name: composer:2
+    pull_policy: if-not-present
+
+# Guzzle 8 on the newest PHP version, from the composer image.
+test:offline:guzzle-8:php-latest:
+  <<: *offline-tests
+  image:
+    name: composer:2
+    pull_policy: if-not-present
+  variables:
+    GUZZLE_CONSTRAINT: "^8.0"
